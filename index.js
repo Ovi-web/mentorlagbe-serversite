@@ -463,3 +463,37 @@ app.delete('/saved-tuitions/:id', verifyToken, verifyStudent, async (req, res) =
   if (!result.deletedCount) return res.status(404).json({ message: 'Saved tuition not found' });
   return res.json({ message: 'Saved tuition removed' });
 });
+app.get('/applications/tutor/my', verifyToken, verifyTutor, async (req, res) => {
+  const result = await applications.find({ $or: [{ tutorEmail: req.user.email }, { email: req.user.email }] }).sort({ appliedAt: -1, createdAt: -1 }).toArray();
+  const studentEmails = [...new Set(result.map(a => a.studentEmail || a.email).filter(e => typeof e === 'string'))];
+  const students = studentEmails.length ? await users.find({ email: { $in: studentEmails } }, { projection: { email: 1, name: 1, phoneNumber: 1, phone: 1 } }).toArray() : [];
+  const studentByEmail = new Map(students.map(s => [s.email, s]));
+  const tuitionIds = result.map(a => toObjectId(a.tuitionId ?? a.tuition?._id ?? a.tuition?.id)).filter(Boolean);
+  const tuitionDocuments = tuitionIds.length ? await tuitions.find({ _id: { $in: tuitionIds } }).toArray() : [];
+  const tuitionById = new Map(tuitionDocuments.map(t => [String(t._id), t]));
+
+  return res.json(result.map(application => {
+    const studentEmail = application.studentEmail || application.email;
+    const student = studentByEmail.get(studentEmail);
+    const tuitionId = application.tuitionId ?? application.tuition?._id ?? application.tuition?.id;
+    const tuition = tuitionById.get(String(tuitionId));
+    return {
+      id: String(application._id),
+      status: firstText([application.status], 'Pending'),
+      appliedAt: asIsoDate(application.appliedAt || application.createdAt),
+      student: { name: firstText([student?.name, application.studentName], 'Student'), email: firstText([student?.email, studentEmail], ''), phoneNumber: firstText([student?.phoneNumber, student?.phone, application.phoneNumber], '') },
+      tuition: tuition ? normalizeTuition(tuition) : { id: String(tuitionId || ''), title: firstText([application.tuition?.title, application.tuitionTitle], 'Tuition no longer available'), subject: firstText([application.tuition?.subject, application.subject], '—'), classLevel: 'Not specified', mode: 'Not specified', location: 'Location not specified', tutorName: '—', monthlyFee: firstFee([application.tuition?.monthlyFee, application.monthlyFee]), description: '' }
+    };
+  }));
+});
+
+app.patch('/applications/:id/status', verifyToken, verifyTutor, async (req, res) => {
+  const { id } = req.params;
+  const { status } = req.body || {};
+  if (!isObjectId(id)) return res.status(400).json({ message: 'Invalid application id' });
+  if (!['accepted', 'rejected'].includes(status)) return res.status(400).json({ message: 'Status must be accepted or rejected' });
+
+  const result = await applications.updateOne({ _id: new ObjectId(id), tutorEmail: req.user.email }, { $set: { status, updatedAt: new Date() } });
+  if (!result.matchedCount) return res.status(404).json({ message: 'Application not found' });
+  return res.json({ message: 'Application status updated' });
+});
