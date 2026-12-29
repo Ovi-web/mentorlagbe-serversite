@@ -262,3 +262,26 @@ app.patch('/users/:id/role', verifyToken, verifyAdmin, async (req, res) => {
   if (!result.matchedCount) return res.status(404).json({ message: 'User not found' });
   return res.json({ message: 'User role updated' });
 });
+app.get('/tuitions', async (req, res) => {
+  const result = await tuitions.find(
+    { approvalStatus: 'approved', isActive: { $ne: false } },
+    {
+      projection: {
+        title: 1, tuitionTitle: 1, name: 1, subject: 1, subjects: 1,
+        classLevel: 1, gradeLevel: 1, studentClass: 1, class: 1,
+        mode: 1, deliveryMode: 1, learningMode: 1, teachingMode: 1, tuitionType: 1,
+        location: 1, area: 1, city: 1, monthlyFee: 1, salary: 1, fee: 1,
+        description: 1, details: 1, bannerImage: 1, bannerUrl: 1, imageUrl: 1, image: 1, thumbnail: 1,
+        daysPerWeek: 1, days: 1, tutorEmail: 1, email: 1, createdAt: 1
+      }
+    }
+  ).sort({ createdAt: -1 }).limit(200).toArray();
+
+  const tutorEmails = [...new Set(result.map(t => t.tutorEmail || t.email).filter(e => typeof e === 'string'))];
+  const tutors = tutorEmails.length
+    ? await users.find({ email: { $in: tutorEmails } }, { projection: { email: 1, name: 1 } }).toArray()
+    : [];
+  const tutorByEmail = new Map(tutors.map(t => [t.email, t]));
+
+  return res.json(result.map(t => normalizeTuition(t, firstText([tutorByEmail.get(t.tutorEmail || t.email)?.name, t.tutorName], 'Tutor'))));
+});
