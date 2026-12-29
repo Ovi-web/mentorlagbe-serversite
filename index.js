@@ -285,3 +285,35 @@ app.get('/tuitions', async (req, res) => {
 
   return res.json(result.map(t => normalizeTuition(t, firstText([tutorByEmail.get(t.tutorEmail || t.email)?.name, t.tutorName], 'Tutor'))));
 });
+app.post('/tuitions', verifyToken, verifyTutor, async (req, res) => {
+  const user = await users.findOne({ _id: req.user._id }, { projection: { plan: 1 } });
+  if (user?.plan !== 'pro') {
+    const count = await tuitions.countDocuments({ $or: [{ tutorEmail: req.user.email }, { email: req.user.email }] });
+    if (count >= 2) return res.status(403).json({ message: 'Free tutors can create at most 2 tuition posts' });
+  }
+
+  const tuition = stripFields(req.body, new Set(['_id', 'email', 'tutorEmail', 'approvalStatus', 'isActive', 'createdAt', 'updatedAt']));
+  const now = new Date();
+  const document = {
+    ...tuition,
+    email: req.user.email,
+    tutorEmail: req.user.email,
+    approvalStatus: 'pending',
+    isActive: true,
+    createdAt: now,
+    updatedAt: now
+  };
+  const result = await tuitions.insertOne(document);
+  return res.status(201).json({ ...document, _id: result.insertedId });
+});
+
+app.get('/tuitions/tutor/my', verifyToken, verifyTutor, async (req, res) => {
+  const result = await tuitions.find({ $or: [{ tutorEmail: req.user.email }, { email: req.user.email }] }).sort({ createdAt: -1 }).toArray();
+  return res.json(result.map(tuition => ({
+    ...normalizeTuition(tuition, firstText([req.user.name], 'Tutor')),
+    approvalStatus: tuition.approvalStatus || 'pending',
+    isActive: tuition.isActive !== false,
+    createdAt: asIsoDate(tuition.createdAt),
+    updatedAt: asIsoDate(tuition.updatedAt)
+  })));
+});
