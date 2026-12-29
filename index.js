@@ -126,3 +126,86 @@ function requireRole(role) {
 const verifyStudent = requireRole('student');
 const verifyTutor = requireRole('tutor');
 const verifyAdmin = requireRole('admin');
+function isObjectId(id) {
+  return typeof id === 'string' && /^[a-f\d]{24}$/i.test(id);
+}
+
+function publicUser(user) {
+  const { _id, email, name, bio, image, role } = user;
+  const phoneNumber = user.phoneNumber ?? user.phone ?? '';
+  return { _id, email, name, phoneNumber, bio, image, role, plan: user.plan ?? 'free' };
+}
+
+function stripFields(body, blockedFields) {
+  return Object.fromEntries(
+    Object.entries(body || {}).filter(([key]) =>
+      !key.startsWith('$') && !key.includes('.') && !blockedFields.has(key)
+    )
+  );
+}
+
+function firstText(values, fallback = '') {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number') return String(value);
+    if (Array.isArray(value) && value.length) {
+      const text = value.filter(item => typeof item === 'string').join(', ').trim();
+      if (text) return text;
+    }
+  }
+  return fallback;
+}
+
+function firstFee(values) {
+  for (const value of values) {
+    if (typeof value === 'number' || typeof value === 'string') return value;
+  }
+  return null;
+}
+
+function asIsoDate(value) {
+  if (!(value instanceof Date) && typeof value !== 'string') return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function toObjectId(value) {
+  const id = value instanceof ObjectId ? value.toString() : value;
+  return isObjectId(id) ? new ObjectId(id) : null;
+}
+
+function normalizeTuition(tuition, tutorName = 'Tutor') {
+  return {
+    id: String(tuition._id),
+    title: firstText([tuition.title, tuition.tuitionTitle, tuition.name], 'Untitled tuition'),
+    subject: firstText([tuition.subject, tuition.subjects], 'Other'),
+    classLevel: firstText([tuition.classLevel, tuition.gradeLevel, tuition.studentClass, tuition.class], 'Not specified'),
+    mode: firstText([tuition.mode, tuition.deliveryMode, tuition.learningMode, tuition.teachingMode, tuition.tuitionType], 'Not specified'),
+    location: firstText([tuition.location, tuition.area, tuition.city], 'Location not specified'),
+    tutorName,
+    monthlyFee: firstFee([tuition.monthlyFee, tuition.salary, tuition.fee]),
+    description: firstText([tuition.description, tuition.details], ''),
+    bannerImage: firstText([tuition.bannerImage, tuition.bannerUrl, tuition.imageUrl, tuition.image, tuition.thumbnail], ''),
+    daysPerWeek: firstText([tuition.daysPerWeek, tuition.days], '')
+  };
+}
+
+function tutorTuitionFilter(id, email) {
+  return { _id: new ObjectId(id), $or: [{ tutorEmail: email }, { email }] };
+}
+
+async function stripeRequest(path, options = {}) {
+  const secret = process.env.STRIPE_SECRET_KEY;
+  if (!secret) throw new HttpError(503, 'Stripe is not configured');
+
+  const response = await fetch(`https://api.stripe.com/v1/${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${secret}:`).toString('base64')}`,
+      ...(options.headers || {})
+    }
+  });
+  const result = await response.json();
+  if (!response.ok) throw new HttpError(502, result.error?.message || 'Stripe request failed');
+  return result;
+}
