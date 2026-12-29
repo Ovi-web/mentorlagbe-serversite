@@ -20,3 +20,19 @@ if (!mongoUri) {
 if (!authSecret || authSecret.length < 32) {
   throw new Error('BETTER_AUTH_SECRET must be set to the same value as the client and contain at least 32 characters');
 }
+app.use(cors({
+  origin: [...new Set([clientOrigin, 'http://localhost:3000'])],
+  credentials: true
+}));
+
+const client = new MongoClient(mongoUri);
+client.on('error', error => {
+  console.error('MongoDB client error:', error);
+});
+
+const database = client.db(process.env.MONGODB_DB_NAME || 'mentorlagbe');
+const users = database.collection('user');
+const applications = database.collection('applications');
+const tuitions = database.collection('tuitions');
+const savedTuitions = database.collection('savedTuitions');
+const payments = database.collection('payments');
