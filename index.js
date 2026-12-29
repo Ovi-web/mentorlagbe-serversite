@@ -244,3 +244,21 @@ app.patch('/users/profile', verifyToken, async (req, res) => {
   );
   return res.json(publicUser(user));
 });
+app.get('/users', verifyToken, verifyAdmin, async (req, res) => {
+  const result = await users.find({}, { projection: { password: 0, passwordHash: 0 } }).toArray();
+  return res.json(result.map(user => ({ ...publicUser(user), id: String(user._id) })));
+});
+
+app.patch('/users/:id/role', verifyToken, verifyAdmin, async (req, res) => {
+  const { id } = req.params;
+  const { role } = req.body || {};
+  if (!isObjectId(id)) return res.status(400).json({ message: 'Invalid user id' });
+  if (!['student', 'tutor', 'admin'].includes(role)) return res.status(400).json({ message: 'Invalid role' });
+
+  const result = await users.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { role, updatedAt: new Date() } }
+  );
+  if (!result.matchedCount) return res.status(404).json({ message: 'User not found' });
+  return res.json({ message: 'User role updated' });
+});
