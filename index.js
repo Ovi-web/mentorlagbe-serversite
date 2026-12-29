@@ -209,3 +209,38 @@ async function stripeRequest(path, options = {}) {
   if (!response.ok) throw new HttpError(502, result.error?.message || 'Stripe request failed');
   return result;
 }
+app.get('/', (req, res) => {
+  res.send('Server is running');
+});
+
+app.get('/users/me', verifyToken, (req, res) => {
+  return res.json(publicUser(req.user));
+});
+
+app.patch('/users/profile', verifyToken, async (req, res) => {
+  const profile = stripFields(req.body, new Set([
+    '_id', 'email', 'role', 'plan', 'password', 'createdAt', 'updatedAt'
+  ]));
+  const allowedFields = new Set(['name', 'phone', 'phoneNumber', 'bio', 'image']);
+  const updates = Object.fromEntries(
+    Object.entries(profile).filter(([key]) => allowedFields.has(key))
+  );
+
+  if (!Object.keys(updates).length) {
+    return res.status(400).json({ message: 'At least one profile field is required' });
+  }
+  if (Object.values(updates).some(value => typeof value !== 'string')) {
+    return res.status(400).json({ message: 'Profile fields must be strings' });
+  }
+  if (Object.hasOwn(updates, 'phone')) {
+    updates.phoneNumber = updates.phone;
+    delete updates.phone;
+  }
+
+  const user = await users.findOneAndUpdate(
+    { _id: req.user._id },
+    { $set: { ...updates, updatedAt: new Date() } },
+    { returnDocument: 'after', projection: { password: 0, passwordHash: 0 } }
+  );
+  return res.json(publicUser(user));
+});
