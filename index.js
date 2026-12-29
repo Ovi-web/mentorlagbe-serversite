@@ -317,3 +317,26 @@ app.get('/tuitions/tutor/my', verifyToken, verifyTutor, async (req, res) => {
     updatedAt: asIsoDate(tuition.updatedAt)
   })));
 });
+app.patch('/tuitions/:id', verifyToken, verifyTutor, async (req, res) => {
+  const { id } = req.params;
+  if (!isObjectId(id)) return res.status(400).json({ message: 'Invalid tuition id' });
+
+  const updates = stripFields(req.body, new Set(['_id', 'email', 'tutorEmail', 'approvalStatus', 'createdAt', 'updatedAt']));
+  if (!Object.keys(updates).length) return res.status(400).json({ message: 'At least one tuition field is required' });
+  if (Object.hasOwn(updates, 'isActive') && typeof updates.isActive !== 'boolean') {
+    return res.status(400).json({ message: 'isActive must be a boolean' });
+  }
+
+  const result = await tuitions.updateOne(tutorTuitionFilter(id, req.user.email), { $set: { ...updates, updatedAt: new Date() } });
+  if (!result.matchedCount) return res.status(404).json({ message: 'Tuition not found' });
+  return res.json({ message: 'Tuition updated' });
+});
+
+app.delete('/tuitions/:id', verifyToken, verifyTutor, async (req, res) => {
+  const { id } = req.params;
+  if (!isObjectId(id)) return res.status(400).json({ message: 'Invalid tuition id' });
+
+  const result = await tuitions.deleteOne(tutorTuitionFilter(id, req.user.email));
+  if (!result.deletedCount) return res.status(404).json({ message: 'Tuition not found' });
+  return res.json({ message: 'Tuition deleted' });
+});
