@@ -340,3 +340,76 @@ app.delete('/tuitions/:id', verifyToken, verifyTutor, async (req, res) => {
   if (!result.deletedCount) return res.status(404).json({ message: 'Tuition not found' });
   return res.json({ message: 'Tuition deleted' });
 });
+app.get('/applications/student/my', verifyToken, verifyStudent, async (req, res) => {
+  const result = await applications.find({
+    $or: [
+      { studentEmail: req.user.email }, { email: req.user.email },
+      { studentId: req.user._id }, { studentId: req.user._id.toString() }, { studentId: req.authSession.user.id }
+    ]
+  }).sort({ appliedAt: -1, createdAt: -1 }).toArray();
+
+  const tuitionIds = result.map(a => toObjectId(a.tuitionId ?? a.tuition?._id ?? a.tuition?.id)).filter(Boolean);
+  const tuitionDocuments = tuitionIds.length ? await tuitions.find({ _id: { $in: tuitionIds } }).toArray() : [];
+  const tuitionById = new Map(tuitionDocuments.map(t => [String(t._id), t]));
+  const tutorEmails = [...new Set(tuitionDocuments.map(t => t.tutorEmail || t.email).filter(e => typeof e === 'string'))];
+  const tutors = tutorEmails.length ? await users.find({ email: { $in: tutorEmails } }, { projection: { email: 1, name: 1 } }).toArray() : [];
+  const tutorByEmail = new Map(tutors.map(t => [t.email, t]));
+
+  return res.json(result.map(application => {
+    const tuitionId = application.tuitionId ?? application.tuition?._id ?? application.tuition?.id;
+    const tuitionDocument = tuitionById.get(String(tuitionId));
+    const tuitionSnapshot = application.tuition && typeof application.tuition === 'object' ? application.tuition : {};
+    const tutor = tutorByEmail.get(tuitionDocument?.tutorEmail || tuitionDocument?.email || application.tutorEmail);
+    const normalizedTuition = tuitionDocument
+      ? normalizeTuition(tuitionDocument, firstText([tutor?.name], 'Tutor'))
+      : {
+          id: String(tuitionId || ''),
+          title: firstText([tuitionSnapshot.title, application.tuitionTitle], 'Tuition no longer available'),
+          subject: firstText([tuitionSnapshot.subject, application.subject], '—'),
+          classLevel: firstText([tuitionSnapshot.classLevel, application.classLevel], 'Not specified'),
+          mode: firstText([tuitionSnapshot.mode, application.mode], 'Not specified'),
+          location: firstText([tuitionSnapshot.location, application.location], 'Location not specified'),
+          tutorName: firstText([tuitionSnapshot.tutor?.name, application.tutorName], '—'),
+          monthlyFee: firstFee([tuitionSnapshot.monthlyFee, application.monthlyFee]),
+          description: ''
+        };
+
+    return {
+      id: String(application._id),
+      tuitionId: tuitionId ? String(tuitionId) : null,
+      tuition: { title: normalizedTuition.title, subject: normalizedTuition.subject, tutor: { name: normalizedTuition.tutorName }, monthlyFee: normalizedTuition.monthlyFee },
+      appliedAt: asIsoDate(application.appliedAt || application.createdAt),
+      status: firstText([application.status], 'Pending')
+    };
+  }));
+});
+
+app.post('/applications', verifyToken, verifyStudent, async (req, res) => {
+  const tuitionId = toObjectId(req.body?.tuitionId);
+  if (!tuitionId) return res.status(400).json({ message: 'A valid tuition id is required' });
+
+  const tuition = await tuitions.findOne({ _id: tuitionId, approvalStatus: 'approved', isActive: { $ne: false } });
+  if (!tuition) return res.status(404).json({ message: 'This tuition is no longer available' });
+
+  const existing = await applications.findOne({ studentEmail: req.user.email, tuitionId: { $in: [tuitionId, tuitionId.toString()] }, status: { $ne: 'cancelled' } });
+  if (existing) return res.status(409).json({ message: 'You have already applied to this tuition' });
+
+  const now = new Date();
+  const document = { studentEmail: req.user.email, email: req.user.email, tutorEmail: tuition.tutorEmail || tuition.email, tuitionId, status: 'pending', appliedAt: now, createdAt: now, updatedAt: now };
+  const result = await applications.insertOne(document);
+  return res.status(201).json({ id: String(result.insertedId), status: document.status, appliedAt: now.toISOString() });
+});
+
+app.delete('/applications/:id', verifyToken, verifyStudent, async (req, res) => {
+  const { id } = req.params;
+  if (!isObjectId(id)) return res.status(400).json({ message: 'Invalid application id' });
+
+  const ownerFilter = { _id: new ObjectId(id), $or: [{ studentEmail: req.user.email }, { email: req.user.email }] };
+  const application = await applications.findOne(ownerFilter);
+  if (!application) return res.status(404).json({ message: 'Application not found' });
+  if (application.status !== 'pending') return res.status(409).json({ message: 'Only pending applications can be cancelled' });
+
+  const result = await applications.deleteOne({ ...ownerFilter, status: 'pending' });
+  if (!result.deletedCount) return res.status(409).json({ message: 'Application can no longer be cancelled' });
+  return res.json({ message: 'Application cancelled' });
+});
