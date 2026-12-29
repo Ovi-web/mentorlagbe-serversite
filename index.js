@@ -413,3 +413,53 @@ app.delete('/applications/:id', verifyToken, verifyStudent, async (req, res) => 
   if (!result.deletedCount) return res.status(409).json({ message: 'Application can no longer be cancelled' });
   return res.json({ message: 'Application cancelled' });
 });
+app.get('/saved-tuitions/student/my', verifyToken, verifyStudent, async (req, res) => {
+  const saved = await savedTuitions.find({
+    $or: [{ studentEmail: req.user.email }, { email: req.user.email }, { studentId: req.user._id }, { studentId: req.user._id.toString() }, { studentId: req.authSession.user.id }]
+  }).sort({ createdAt: -1 }).toArray();
+  const tuitionIds = saved.map(item => toObjectId(item.tuitionId)).filter(Boolean);
+  const tuitionDocuments = tuitionIds.length ? await tuitions.find({ _id: { $in: tuitionIds } }).toArray() : [];
+  const tuitionById = new Map(tuitionDocuments.map(t => [String(t._id), t]));
+  const tutorEmails = [...new Set(tuitionDocuments.map(t => t.tutorEmail || t.email).filter(e => typeof e === 'string'))];
+  const tutors = tutorEmails.length ? await users.find({ email: { $in: tutorEmails } }, { projection: { email: 1, name: 1 } }).toArray() : [];
+  const tutorByEmail = new Map(tutors.map(t => [t.email, t]));
+
+  return res.json(saved.map(item => {
+    const tuition = tuitionById.get(String(item.tuitionId));
+    const tutor = tuition && tutorByEmail.get(tuition.tutorEmail || tuition.email);
+    return {
+      id: String(item._id),
+      savedAt: asIsoDate(item.createdAt),
+      tuition: tuition ? normalizeTuition(tuition, firstText([tutor?.name], 'Tutor')) : { id: String(item.tuitionId), title: 'Tuition no longer available', subject: '—', classLevel: 'Not specified', mode: 'Not specified', location: 'Location not specified', tutorName: '—', monthlyFee: null, description: '' }
+    };
+  }));
+});
+
+app.post('/saved-tuitions', verifyToken, verifyStudent, async (req, res) => {
+  const tuitionId = toObjectId(req.body?.tuitionId);
+  if (!tuitionId) return res.status(400).json({ message: 'A valid tuition id is required' });
+
+  const tuition = await tuitions.findOne({ _id: tuitionId, approvalStatus: 'approved', isActive: { $ne: false } }, { projection: { _id: 1 } });
+  if (!tuition) return res.status(404).json({ message: 'This tuition is no longer available' });
+
+  const existing = await savedTuitions.findOne({ studentEmail: req.user.email, tuitionId });
+  if (existing) return res.json({ id: String(existing._id), savedAt: asIsoDate(existing.createdAt) });
+
+  if (req.user.plan !== 'pro') {
+    const savedCount = await savedTuitions.countDocuments({
+      $or: [{ studentEmail: req.user.email }, { email: req.user.email }, { studentId: req.user._id }, { studentId: req.user._id.toString() }, { studentId: req.authSession.user.id }]
+    });
+    if (savedCount >= 5) return res.status(403).json({ message: 'Free students can save at most 5 tuitions' });
+  }
+
+  const savedAt = new Date();
+  const result = await savedTuitions.insertOne({ studentEmail: req.user.email, email: req.user.email, tuitionId, createdAt: savedAt });
+  return res.status(201).json({ id: String(result.insertedId), savedAt: savedAt.toISOString() });
+});
+
+app.delete('/saved-tuitions/:id', verifyToken, verifyStudent, async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ message: 'Invalid saved tuition id' });
+  const result = await savedTuitions.deleteOne({ _id: new ObjectId(req.params.id), $or: [{ studentEmail: req.user.email }, { email: req.user.email }] });
+  if (!result.deletedCount) return res.status(404).json({ message: 'Saved tuition not found' });
+  return res.json({ message: 'Saved tuition removed' });
+});
