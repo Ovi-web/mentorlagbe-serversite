@@ -541,3 +541,82 @@ app.get('/admin/stats', verifyToken, verifyAdmin, async (req, res) => {
 
   return res.json({ totalUsers, totalTutors, pendingTuitions, approvedTuitions, totalStripeRevenue: revenue[0]?.total || 0 });
 });
+app.post('/payments/create-checkout-session', verifyToken, async (req, res) => {
+  if (!['student', 'tutor'].includes(req.user.role)) return res.status(403).json({ message: 'Only students and tutors can purchase Pro' });
+
+  const plan = req.user.role === 'tutor' ? 'pro_tutor' : 'pro_student';
+  const amount = req.user.role === 'tutor' ? 1500 : 1000;
+  const clientUrl = (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/+$/, '');
+  const parameters = new URLSearchParams({
+    mode: 'payment',
+    customer_email: req.user.email,
+    client_reference_id: req.user._id.toString(),
+    success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${clientUrl}/payment/cancel`,
+    'line_items[0][price_data][currency]': 'usd',
+    'line_items[0][price_data][unit_amount]': String(amount),
+    'line_items[0][price_data][product_data][name]': req.user.role === 'tutor' ? 'Pro Tutor' : 'Pro Student',
+    'line_items[0][quantity]': '1',
+    'metadata[userId]': req.user._id.toString(),
+    'metadata[email]': req.user.email,
+    'metadata[role]': req.user.role,
+    'metadata[plan]': plan
+  });
+  const session = await stripeRequest('checkout/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: parameters
+  });
+  return res.status(201).json({ sessionId: session.id, url: session.url });
+});
+
+app.post('/payments/verify-session', verifyToken, async (req, res) => {
+  const sessionId = req.body?.sessionId || req.body?.session_id;
+  if (typeof sessionId !== 'string' || !sessionId.startsWith('cs_')) return res.status(400).json({ message: 'A valid Stripe session id is required' });
+
+  const session = await stripeRequest(`checkout/sessions/${encodeURIComponent(sessionId)}`);
+  const expectedPlan = req.user.role === 'tutor' ? 'pro_tutor' : 'pro_student';
+  const expectedAmount = req.user.role === 'tutor' ? 1500 : 1000;
+  if (
+    !['student', 'tutor'].includes(req.user.role) || session.status !== 'complete' || session.payment_status !== 'paid' ||
+    session.metadata?.userId !== req.user._id.toString() || session.metadata?.email !== req.user.email ||
+    session.metadata?.role !== req.user.role || session.metadata?.plan !== expectedPlan ||
+    session.amount_total !== expectedAmount || session.currency !== 'usd'
+  ) {
+    return res.status(400).json({ message: 'Stripe session could not be verified for this user' });
+  }
+
+  const paidAt = session.created ? new Date(session.created * 1000) : new Date();
+  await payments.updateOne(
+    { sessionId: session.id },
+    { $setOnInsert: { sessionId: session.id, userId: req.user._id, email: req.user.email, role: req.user.role, plan: expectedPlan, amount: expectedAmount / 100, currency: session.currency, paidAt } },
+    { upsert: true }
+  );
+  await users.updateOne({ _id: req.user._id }, { $set: { plan: 'pro', updatedAt: new Date() } });
+  return res.json({ verified: true, plan: 'pro' });
+});
+
+app.use((error, req, res, next) => {
+  console.error(error);
+  if (res.headersSent) return next(error);
+  return res.status(error.status || 500).json({ message: error.status ? error.message : 'Internal server error' });
+});
+
+async function startServer() {
+  try {
+    await client.connect();
+    console.log('Connected to MongoDB');
+    const server = app.listen(port, () => console.log(`Server listening on port ${port}`));
+    server.on('error', async error => {
+      console.error('Failed to start HTTP server:', error);
+      try { await client.close(); } catch (closeError) { console.error('Failed to close MongoDB client:', closeError); }
+      process.exitCode = 1;
+    });
+  } catch (error) {
+    console.error('Failed to connect to MongoDB:', error);
+    try { await client.close(); } catch (closeError) { console.error('Failed to close MongoDB client:', closeError); }
+    process.exitCode = 1;
+  }
+}
+
+await startServer();
