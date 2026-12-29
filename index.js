@@ -57,3 +57,24 @@ const auth = betterAuth({
 
 app.all('/api/auth/*path', toNodeHandler(auth));
 app.use(express.json({ limit: '5mb' }));
+const auth = betterAuth({
+  baseURL: process.env.BETTER_AUTH_URL,
+  secret: authSecret,
+  emailAndPassword: {
+    enabled: true
+  },
+  database: mongodbAdapter(database, { client, transaction: false }),
+  plugins: [bearer()],
+  trustedOrigins: [...new Set([clientOrigin, 'http://localhost:3000'])],
+  user: {
+    additionalFields: {
+      role: { type: 'string', required: false, defaultValue: 'student', input: false },
+      phoneNumber: { type: 'string', required: false, input: true },
+      bio: { type: 'string', required: false, input: true },
+      plan: { type: 'string', required: false, defaultValue: 'free', input: false }
+    }
+  }
+});
+
+app.all('/api/auth/*path', toNodeHandler(auth));
+app.use(express.json({ limit: '5mb' }));
