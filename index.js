@@ -78,3 +78,51 @@ const auth = betterAuth({
 
 app.all('/api/auth/*path', toNodeHandler(auth));
 app.use(express.json({ limit: '5mb' }));
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function verifyToken(req, res, next) {
+  try {
+    const session = await auth.api.getSession({
+      headers: fromNodeHeaders(req.headers)
+    });
+
+    if (!session?.user?.email) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const user = await users.findOne(
+      { email: session.user.email },
+      { projection: { password: 0, passwordHash: 0 } }
+    );
+    if (!user || !user.email) {
+      return res.status(401).json({ message: 'Invalid or expired token' });
+    }
+
+    req.user = user;
+    req.authSession = session;
+    return next();
+  } catch (error) {
+    if (error instanceof HttpError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    return next(error);
+  }
+}
+
+function requireRole(role) {
+  return (req, res, next) => {
+    if (req.user?.role !== role) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+    return next();
+  };
+}
+
+const verifyStudent = requireRole('student');
+const verifyTutor = requireRole('tutor');
+const verifyAdmin = requireRole('admin');
