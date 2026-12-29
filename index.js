@@ -497,3 +497,47 @@ app.patch('/applications/:id/status', verifyToken, verifyTutor, async (req, res)
   if (!result.matchedCount) return res.status(404).json({ message: 'Application not found' });
   return res.json({ message: 'Application status updated' });
 });
+app.get('/tuitions/admin/all', verifyToken, verifyAdmin, async (req, res) => {
+  const result = await tuitions.find({}).sort({ createdAt: -1 }).toArray();
+  const tutorEmails = [...new Set(result.map(t => t.tutorEmail || t.email).filter(e => typeof e === 'string'))];
+  const tutors = tutorEmails.length ? await users.find({ email: { $in: tutorEmails } }, { projection: { email: 1, name: 1 } }).toArray() : [];
+  const tutorByEmail = new Map(tutors.map(t => [t.email, t]));
+  return res.json(result.map(tuition => ({
+    ...normalizeTuition(tuition, firstText([tutorByEmail.get(tuition.tutorEmail || tuition.email)?.name], 'Tutor')),
+    approvalStatus: tuition.approvalStatus || 'pending',
+    isActive: tuition.isActive !== false,
+    createdAt: asIsoDate(tuition.createdAt),
+    updatedAt: asIsoDate(tuition.updatedAt)
+  })));
+});
+
+app.patch('/tuitions/:id/approval', verifyToken, verifyAdmin, async (req, res) => {
+  const { id } = req.params;
+  const { approvalStatus } = req.body || {};
+  if (!isObjectId(id)) return res.status(400).json({ message: 'Invalid tuition id' });
+  if (!['approved', 'rejected'].includes(approvalStatus)) return res.status(400).json({ message: 'Approval status must be approved or rejected' });
+
+  const result = await tuitions.updateOne({ _id: new ObjectId(id) }, { $set: { approvalStatus, updatedAt: new Date() } });
+  if (!result.matchedCount) return res.status(404).json({ message: 'Tuition not found' });
+  return res.json({ message: 'Tuition approval updated' });
+});
+
+app.get('/payments', verifyToken, verifyAdmin, async (req, res) => {
+  const result = await payments.find({}).sort({ paidAt: -1 }).toArray();
+  return res.json(result.map(payment => ({
+    id: String(payment._id), sessionId: payment.sessionId, email: payment.email, role: payment.role,
+    plan: payment.plan, amount: payment.amount, currency: payment.currency, paidAt: asIsoDate(payment.paidAt)
+  })));
+});
+
+app.get('/admin/stats', verifyToken, verifyAdmin, async (req, res) => {
+  const [totalUsers, totalTutors, pendingTuitions, approvedTuitions, revenue] = await Promise.all([
+    users.countDocuments({}),
+    users.countDocuments({ role: 'tutor' }),
+    tuitions.countDocuments({ approvalStatus: 'pending' }),
+    tuitions.countDocuments({ approvalStatus: 'approved' }),
+    payments.aggregate([{ $group: { _id: null, total: { $sum: '$amount' } } }]).toArray()
+  ]);
+
+  return res.json({ totalUsers, totalTutors, pendingTuitions, approvedTuitions, totalStripeRevenue: revenue[0]?.total || 0 });
+});
