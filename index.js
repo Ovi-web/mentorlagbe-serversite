@@ -237,7 +237,19 @@ async function stripeRequest(path, options = {}) {
       ...(options.headers || {})
     }
   });
-  const result = await response.json();
+  const body = await response.text();
+  let result;
+  try {
+    result = JSON.parse(body);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new HttpError(502, 'Stripe returned an invalid response');
+    }
+    throw error;
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new HttpError(502, 'Stripe returned an invalid response');
+  }
 
   if (!response.ok) {
     throw new HttpError(502, result.error?.message || 'Stripe request failed');
@@ -863,6 +875,10 @@ app.post('/payments/create-checkout-session', verifyToken, async (req, res) => {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: parameters
   });
+
+  if (typeof session.id !== 'string' || typeof session.url !== 'string' || !session.url) {
+    throw new HttpError(502, 'Stripe did not return a Checkout URL');
+  }
 
   return res.status(201).json({ sessionId: session.id, url: session.url });
 });
